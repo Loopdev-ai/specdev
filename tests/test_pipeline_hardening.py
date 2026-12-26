@@ -1420,7 +1420,7 @@ def test_the_breaker_state_is_not_a_dotfile_and_is_uploaded():
     silently never arrived — and if-no-files-found: warn stayed quiet because
     the other two paths matched."""
     t = wf("specdev-build.yml")
-    m = re.search(r"BREAKER_STATE:\s*(\S+)", t)
+    m = re.search(r"echo \"BREAKER_STATE=([^\"]+)\"", t)
     assert m, "the breaker state path must be declared"
     assert not Path(m.group(1)).name.startswith("."), \
         "a dotfile is skipped by the artifact globber"

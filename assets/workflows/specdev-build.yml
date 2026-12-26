@@ -203,13 +203,10 @@ jobs:
       # Set only on a resume a person approved after a budget assessment.
       RESUME_BUDGET: ${{ inputs.resume_budget_usd }}
       RESUME_SCOPE: ${{ inputs.scope }}
-      RESUME_NOTE: ${{ inputs.resume_budget_usd != '' && format('THIS RUN RESUMES A BUILD THAT STOPPED FOR BUDGET. {0} read <unit>/.specdev/ASSESSMENT.md and approved USD {1} more, scope {2}. {3}', github.actor, inputs.resume_budget_usd, inputs.scope, inputs.scope == 'must-only' && 'Every should/could REQ with no linked test is now marked Deferred in spec.md - do not build those, and list each under PR_BODY.md ## Deferred requirements.' || 'Finish the full scope.') || '' }}
-      # NOT a dotfile: actions/upload-artifact's globber skips hidden files,
-      # so `.specdev-breaker.json` never reached the artifact and
-      # if-no-files-found: warn stayed silent because the other two paths
-      # matched. Also kept under runner.temp with them, so the upload does
-      # not span two roots.
-      BREAKER_STATE: ${{ runner.temp }}/specdev-breaker-state.json
+      # A block scalar because the text contains ` #`, which starts a comment in a
+      # plain YAML value and would cut the expression in half.
+      RESUME_NOTE: >-
+        ${{ inputs.resume_budget_usd != '' && format('THIS RUN RESUMES A BUILD THAT STOPPED FOR BUDGET. {0} read <unit>/.specdev/ASSESSMENT.md and approved USD {1} more, scope {2}. {3}', github.actor, inputs.resume_budget_usd, inputs.scope, inputs.scope == 'must-only' && 'Every should/could REQ with no linked test is now marked Deferred in spec.md - do not build those, and list each under PR_BODY.md ## Deferred requirements.' || 'Finish the full scope.') || '' }}
       # The continuation prompt. Deliberately short and identical for every
       # attempt: the checkpoint is the state, not this text.
       CONTINUE_PROMPT: |
@@ -249,6 +246,15 @@ jobs:
       terminal_ok: ${{ steps.verify.outputs.ok }}
       checkpoint_ref: ${{ steps.checkpoint.outputs.ref }}
     steps:
+      # Set here because the `runner` context does not exist in job-level `env`;
+      # using it there makes GitHub reject the whole workflow.
+      # NOT a dotfile: actions/upload-artifact's globber skips hidden files,
+      # so `.specdev-breaker.json` never reached the artifact and
+      # if-no-files-found: warn stayed silent because the other two paths
+      # matched. Also kept under the runner's temp with them, so the upload
+      # does not span two roots.
+      - name: Choose where the circuit breaker keeps its state
+        run: echo "BREAKER_STATE=${RUNNER_TEMP}/specdev-breaker-state.json" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
