@@ -1,0 +1,57 @@
+name: pr-guard
+
+# Guardrails an agent-built PR cannot edit its way past: protected paths,
+# removed or weakened tests, and size. See .specdev/tools/pr_guard.py.
+#
+# WHY `pull_request_target`. A `pull_request` run takes its workflow file and
+# its checkout from the pull request, so a gate run that way can be rewritten
+# by the change it is judging. This trigger takes both from the base branch.
+#
+# It is also the trigger behind many Actions compromises, always for the same
+# reason: running the pull request's code with the base repo's privileges. So
+# THIS JOB MUST NEVER check out, build, import or execute anything from the
+# pull request. It fetches the head commit and reads it as git data. It holds a
+# read-only token and no secrets. Keep it that way.
+#
+# Mark **pr-guard summary** a required status check. In a merge queue the run
+# repeats against the queued commit; the PR-time run is the gate.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-guard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: pr-guard summary
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The BASE branch: the trusted copy of the guard and its policy. Its
+      # current tip, not the event's base.sha, which can predate a waiver or a
+      # tightened rule that has since been merged.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.base.ref || github.event.merge_group.base_sha }}
+          fetch-depth: 0
+      - name: Judge the diff
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          # Fetched as data. Never checked out.
+          if [ -n "$PR" ]; then
+            git fetch --quiet --no-tags origin "refs/pull/${PR}/head"
+          else
+            git fetch --quiet --no-tags origin "$HEAD"
+          fi
+          python3 .specdev/tools/pr_guard.py check \
+            --base "$(git rev-parse HEAD)" --head "$HEAD" --branch "$BRANCH"

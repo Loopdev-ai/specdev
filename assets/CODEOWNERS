@@ -1,0 +1,12 @@
+# Installed by /specdev:init as .github/CODEOWNERS. Replace REPLACE_ME with the
+# people or team who own the pipeline, then turn on "Require review from Code
+# Owners" in branch protection. GitHub ignores a line whose owner does not
+# exist, so nothing below is enforced until you do both.
+/.github/                 @REPLACE_ME
+/.claude/                 @REPLACE_ME
+/.gitleaks.toml           @REPLACE_ME
+/.specdev/tools/          @REPLACE_ME
+/.specdev/guardrails.json @REPLACE_ME
+/.specdev/units.json      @REPLACE_ME
+**/.specdev/ci.json       @REPLACE_ME
+**/.specdev/org.json      @REPLACE_ME
