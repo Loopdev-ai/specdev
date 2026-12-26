@@ -1384,7 +1384,7 @@ def test_continuation_is_steps_in_one_job_never_a_self_dispatch():
     t = wf("specdev-build.yml")
     code = "\n".join(l for l in t.split("\n") if not l.strip().startswith("#"))
     assert "gh workflow run" not in code, "self-dispatch is a silent no-op"
-    assert t.count("uses: anthropics/claude-code-action@v1") >= 2, \
+    assert t.count("uses: anthropics/claude-code-action@") >= 2, \
         "continuation must be additional steps in the same job"
     assert "continue-gate" in t
     assert "steps.agent1.outputs.total_cost_usd" in t, \

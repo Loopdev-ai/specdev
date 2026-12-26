@@ -153,7 +153,8 @@ def main() -> int:
 
     rollback = "native" if target in NATIVE_ROLLBACK else (
         "redeploy-previous-tag"
-        if target in {"netlify", "serverless", "sam", "script", "cloudrun"} else "manual")
+        if target in {"netlify", "serverless", "sam", "script", "cloudrun",
+                      "containerapps"} else "manual")
     confidence = "low" if (target in {"manual", "script"} or "REPLACE_ME" in params.values()) else "high"
 
     environments = {

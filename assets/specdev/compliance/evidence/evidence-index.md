@@ -10,7 +10,8 @@ lives. SpecDev's automatic pipeline already produces most of it — link it here
 | Control(s) | Evidence | Source / where | Cadence |
 |-----------|----------|----------------|---------|
 | CC8.1 / A.8.32 | PR reviews + required status checks | GitHub PRs, `post-dev-qa` runs | per change |
-| CC7.1 / A.8.8 | dependency + secret scans | `post-dev-qa.yml` (gitleaks, SAST) | per change |
+| CC7.1 / A.8.8 | dependency + secret scans | `post-dev-qa.yml` (OSV-Scanner, gitleaks, SAST) | per change |
+| CC8.1 / A.8.30 | signed release + bill of materials | repository Attestations tab, `sbom-*` artifact on the `deploy` run | per release |
 | A.8.29 / CC8.1 | test + coverage results | CI artifacts | per change |
 | CC7.2 / A.8.16 | deploy + health checks | `deploy.yml`, `post-deploy-qa.yml` | per deploy |
 | CC7.4 / A.5.26 | incident records + rollbacks | auto-rollback + incident issues | per incident |

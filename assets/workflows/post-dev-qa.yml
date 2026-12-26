@@ -26,10 +26,10 @@ jobs:
       units: ${{ steps.m.outputs.units }}
       profiles: ${{ steps.p.outputs.profiles }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
       - name: Validate the unit registry
@@ -60,19 +60,20 @@ jobs:
       run:
         working-directory: ${{ matrix.unit }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       # --- toolchain -------------------------------------------------------
       # TODO: set up your stack, e.g.
-      #   - uses: actions/setup-node@v4   with: { node-version: '20' }
-      #   - uses: actions/setup-python@v5 with: { python-version: '3.12' }
-      - uses: actions/setup-python@v5
+      #   - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      #     with: { node-version: '20' }
+      # Pin any action you add to a commit, like the ones here.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
 
-      # These four gates ship as STUBS THAT FAIL. An `echo "TODO"` would exit 0,
+      # The lint, test, coverage and SAST gates ship as STUBS THAT FAIL. An `echo "TODO"` would exit 0,
       # so a repo that never wires its stack has a QA gate reporting green while
       # verifying nothing — and with automatic prod, this gate is most of what
       # stands between a merge and production. A red gate on a fresh repo is the
@@ -112,9 +113,12 @@ jobs:
         working-directory: .
         env:
           GITLEAKS_VERSION: '8.18.4'
+          # From the release's checksums.txt. Change both together.
+          GITLEAKS_SHA256: 'ba6dbb656933921c775ee5a2d1c13a91046e7952e9d919f9bac4cec61d628e7d'
         run: |
           set -euo pipefail
           curl -fsSL -o /tmp/gitleaks.tar.gz             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum --check --strict
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
           gitleaks version
@@ -130,10 +134,23 @@ jobs:
             gitleaks detect --source . --redact --verbose
           fi
 
-      - name: Dependency / SAST scan — ${{ matrix.unit }}
+      # Real as shipped, for any stack with a lockfile. Fails on a known
+      # vulnerable or malicious package, and on anything it could not check: no
+      # lockfile, or no exact version. Sends package names and versions to
+      # osv.dev. Accepted findings live in .specdev/osv-scanner.toml.
+      - name: Dependency scan — ${{ matrix.unit }}
+        working-directory: .
+        env:
+          UNIT: ${{ matrix.unit }}
         run: |
-          echo "::error title=Unwired QA gate::Replace the SAST/dependency audit in .github/workflows/post-dev-qa.yml"
-          echo "e.g. npm audit --audit-level=high   |   pip-audit   |   govulncheck ./..."
+          set -euo pipefail
+          python .specdev/tools/dep_scan.py install --dest "$RUNNER_TEMP/osv"
+          python .specdev/tools/dep_scan.py check --root "$UNIT" --scanner "$RUNNER_TEMP/osv/osv-scanner"
+
+      - name: SAST scan — ${{ matrix.unit }}
+        run: |
+          echo "::error title=Unwired QA gate::Replace the SAST scan in .github/workflows/post-dev-qa.yml"
+          echo "e.g. semgrep scan --error   |   bandit -r src   |   gosec ./..."
           exit 1
 
       # Cumulative across the whole unit: checks spec.md + every archived

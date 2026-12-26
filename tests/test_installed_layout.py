@@ -166,7 +166,7 @@ def test_the_permission_check_actually_catches_a_mismatch(installed, tmp_path):
             have = grant.get(scope, grant.get("__all__"))
             if _RANK.get(have, 0) < _RANK.get(level, 99):
                 problems.append(scope)
-    assert "contents" in problems, \
+    assert "id-token" in problems, \
         "the superset check no longer detects an under-granted caller"
 
 

@@ -1,0 +1,14 @@
+# The workflows here and in assets/workflows/ pin every action to a commit.
+# Dependabot only reads .github/workflows/, and tests/test_supply_chain.py fails
+# until the same bump is made in assets/workflows/.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

@@ -21,7 +21,10 @@ against what the implementation happens to do.
 2. The traceability gap check:
    `python .specdev/tools/gen_traceability.py --check-gaps`
    (fails if any `REQ-###` has no linked test).
-3. Security/secret scan if configured locally.
+3. Security/secret scan if configured locally, including the dependency scan
+   when `osv-scanner` is installed:
+   `python .specdev/tools/dep_scan.py check --root <unit>`. If it is not
+   installed, say the scan was left to CI.
 4. Build, if the project has a build step.
 
 Discover the actual commands from the repo (package scripts, Makefile, the

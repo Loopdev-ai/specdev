@@ -14,8 +14,10 @@ on:
         type: string
         default: '.'
 
+# Each job below asks for only what it uses. The job that runs the product's own
+# build cannot sign, and the job that signs runs none of the product's code.
 permissions:
-  contents: write   # tag releases
+  contents: read
 
 jobs:
   # Mode guard: a poc merge deploys its own isolated environment via the build
@@ -28,8 +30,8 @@ jobs:
       target: ${{ steps.t.outputs.target }}
       slug: ${{ steps.s.outputs.slug }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
       - id: m
@@ -61,8 +63,8 @@ jobs:
     if: needs.gate.outputs.mode != 'poc' && needs.gate.outputs.target != 'manual'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
       - name: Verify staging deploy facts
@@ -73,12 +75,21 @@ jobs:
   build:
     needs: [gate, preflight]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # push the release tag
+      packages: write   # push the image (containerapps)
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
+      kind: ${{ steps.pack.outputs.kind }}
+      image: ${{ steps.image.outputs.image }}
+      digest: ${{ steps.image.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.x'
       - id: meta
         name: Compute release tag
         env:
@@ -90,36 +101,206 @@ jobs:
             echo "tag=v$(date +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
       - name: Build artifact
+        if: needs.gate.outputs.target != 'containerapps'
         working-directory: ${{ inputs.unit }}
         run: 'echo "TODO: build command -> dist/"'          # e.g. npm run build
-      - uses: actions/upload-artifact@v4
+      # Pushes to the registry in the profile's `image`, then records the digest
+      # the registry assigned. Everything after this uses the digest: a tag can
+      # be moved to different contents, a digest cannot.
+      - id: image
+        name: Build and push the container image
+        if: needs.gate.outputs.target == 'containerapps'
+        env:
+          UNIT: ${{ inputs.unit }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image=$(python .specdev/tools/deploy.py image --root "$UNIT")
+          case "$image" in
+            ghcr.io/*) echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin ;;
+            *) echo "::notice::$image is not on ghcr.io. Add a login step for its registry above this one." ;;
+          esac
+          docker buildx build --push --tag "$image:$TAG" --metadata-file "$RUNNER_TEMP/image.json" "$UNIT"
+          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/image.json")
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      # One archive, so one signature covers every file and file modes survive.
+      - id: pack
+        name: Pack the release
+        env:
+          UNIT: ${{ inputs.unit }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ -n "$DIGEST" ]; then
+            echo "kind=image" >> "$GITHUB_OUTPUT"
+          elif [ -d "$UNIT/dist" ] && [ -n "$(ls -A "$UNIT/dist")" ]; then
+            tar -czf "$RUNNER_TEMP/release.tgz" -C "$UNIT" dist
+            echo "kind=files" >> "$GITHUB_OUTPUT"
+          else
+            echo "kind=none" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.pack.outputs.kind == 'files'
         with:
           name: release-${{ steps.meta.outputs.tag }}
-          path: ${{ inputs.unit }}/dist/
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/release.tgz
+          if-no-files-found: error
       - name: Tag release (immutable rollback point)
         run: |
           git tag "${{ steps.meta.outputs.tag }}"
           git push origin "${{ steps.meta.outputs.tag }}"
 
+  # Signs the release (what was built, from which commit, by which workflow) and
+  # its bill of materials. A separate job on purpose: the build job runs the
+  # product's code and its dependencies, so it must not hold the right to sign.
+  #
+  # GitHub offers attestations on public repositories, and on private ones only
+  # with Enterprise Cloud. A private repo that has it sets the repository
+  # variable SPECDEV_ATTEST to 'true'; without it the release ships unsigned,
+  # with a warning. The bill of materials is produced either way.
+  attest:
+    needs: [gate, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      signed: ${{ steps.plan.outputs.sign }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.x'
+      - name: Bill of materials
+        env:
+          UNIT: ${{ inputs.unit }}
+        run: |
+          set -euo pipefail
+          python .specdev/tools/dep_scan.py install --dest "$RUNNER_TEMP/osv"
+          python .specdev/tools/dep_scan.py sbom --root "$UNIT" --scanner "$RUNNER_TEMP/osv/osv-scanner" --out "$RUNNER_TEMP/sbom.cdx.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-${{ needs.build.outputs.tag }}
+          path: ${{ runner.temp }}/sbom.cdx.json
+          if-no-files-found: error
+      - id: plan
+        name: Decide what can be signed
+        env:
+          KIND: ${{ needs.build.outputs.kind }}
+          AVAILABLE: ${{ !github.event.repository.private || vars.SPECDEV_ATTEST == 'true' }}
+        run: |
+          sign=false
+          if [ "$KIND" = "none" ]; then
+            echo "::warning title=Nothing to sign::The build produced no dist/ and no image, so the platform builds from source and there is no artifact to sign."
+          elif [ "$AVAILABLE" != "true" ]; then
+            echo "::warning title=Release not signed::Private repositories need GitHub Enterprise Cloud for attestations. If you have it, set the repository variable SPECDEV_ATTEST to true."
+          else
+            sign=true
+          fi
+          echo "sign=$sign" >> "$GITHUB_OUTPUT"
+      - name: Fetch the built release
+        if: steps.plan.outputs.sign == 'true' && needs.build.outputs.kind == 'files'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-${{ needs.build.outputs.tag }}
+          path: ${{ runner.temp }}/release
+      - name: Sign the files
+        if: steps.plan.outputs.sign == 'true' && needs.build.outputs.kind == 'files'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/release.tgz
+      - name: Sign the files' bill of materials
+        if: steps.plan.outputs.sign == 'true' && needs.build.outputs.kind == 'files'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/release.tgz
+          sbom-path: ${{ runner.temp }}/sbom.cdx.json
+      - name: Sign the image
+        if: steps.plan.outputs.sign == 'true' && needs.build.outputs.kind == 'image'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ needs.build.outputs.image }}
+          subject-digest: ${{ needs.build.outputs.digest }}
+      - name: Sign the image's bill of materials
+        if: steps.plan.outputs.sign == 'true' && needs.build.outputs.kind == 'image'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ needs.build.outputs.image }}
+          subject-digest: ${{ needs.build.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom.cdx.json
+
   deploy-staging:
-    needs: build
+    needs: [gate, build, attest]
     runs-on: ubuntu-latest
     environment: staging
+    permissions:
+      contents: read
+      id-token: write      # keyless cloud sign-in
+      attestations: read   # verify the release
+      packages: read
     outputs:
       url: ${{ steps.deploy.outputs.url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
-      # TODO: install/auth your platform CLI here (flyctl, kubectl, vercel, ...)
+      - name: Fetch the built release
+        if: needs.build.outputs.kind == 'files'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-${{ needs.build.outputs.tag }}
+          path: ${{ runner.temp }}/release
+      # Refuses anything this repository's own deploy workflow did not sign for
+      # this commit, then unpacks the verified files into the unit's dist/.
+      - name: Verify the release before deploying it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UNIT: ${{ inputs.unit }}
+          KIND: ${{ needs.build.outputs.kind }}
+          IMAGE: ${{ needs.build.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          SIGNED: ${{ needs.attest.outputs.signed }}
+        run: |
+          set -euo pipefail
+          subject="$RUNNER_TEMP/release/release.tgz"
+          if [ "$KIND" = "image" ]; then
+            subject="oci://$IMAGE@$DIGEST"
+            case "$IMAGE" in ghcr.io/*) echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin ;; esac
+          fi
+          if [ "$SIGNED" = "true" ]; then
+            gh attestation verify "$subject" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/deploy-unit.yml" \
+              --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          else
+            echo "::warning title=Unsigned release::Deploying without a verified signature. The attest job says why."
+          fi
+          if [ "$KIND" = "files" ]; then
+            rm -rf "$UNIT/dist"
+            tar -xzf "$subject" -C "$UNIT"
+          fi
+      # Keyless: GitHub vouches for this job's environment and Azure hands back a
+      # short-lived token. These are identifiers, not secrets, set as VARIABLES
+      # on the GitHub Environment. See .specdev/deploy-platforms.md.
+      - name: Sign in to Azure
+        if: needs.gate.outputs.target == 'containerapps'
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # TODO: for any other target, install/auth your platform CLI here (flyctl, kubectl, vercel, ...)
       - id: deploy
         name: Deploy to staging
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
         run: |
-          python .specdev/tools/deploy.py deploy --env staging --tag "${{ needs.build.outputs.tag }}" --root '${{ inputs.unit }}'
+          python .specdev/tools/deploy.py deploy --env staging --tag "${{ needs.build.outputs.tag }}" --digest "$DIGEST" --root '${{ inputs.unit }}'
           echo "url=$(python .specdev/tools/deploy.py url --env staging --root '${{ inputs.unit }}')" >> "$GITHUB_OUTPUT"
 
   qa-staging:
@@ -132,23 +313,74 @@ jobs:
 
   # Runs only if qa-staging succeeded (skipped on failure -> prod never reached).
   deploy-prod:
-    needs: [build, qa-staging]
+    needs: [gate, build, attest, qa-staging]
     runs-on: ubuntu-latest
     environment: production
+    permissions:
+      contents: read
+      id-token: write      # keyless cloud sign-in
+      attestations: read   # verify the release
+      packages: read
     outputs:
       url: ${{ steps.deploy.outputs.url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
-      # TODO: install/auth your platform CLI here (flyctl, kubectl, vercel, ...)
+      - name: Fetch the built release
+        if: needs.build.outputs.kind == 'files'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-${{ needs.build.outputs.tag }}
+          path: ${{ runner.temp }}/release
+      # Refuses anything this repository's own deploy workflow did not sign for
+      # this commit, then unpacks the verified files into the unit's dist/.
+      - name: Verify the release before deploying it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UNIT: ${{ inputs.unit }}
+          KIND: ${{ needs.build.outputs.kind }}
+          IMAGE: ${{ needs.build.outputs.image }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          SIGNED: ${{ needs.attest.outputs.signed }}
+        run: |
+          set -euo pipefail
+          subject="$RUNNER_TEMP/release/release.tgz"
+          if [ "$KIND" = "image" ]; then
+            subject="oci://$IMAGE@$DIGEST"
+            case "$IMAGE" in ghcr.io/*) echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin ;; esac
+          fi
+          if [ "$SIGNED" = "true" ]; then
+            gh attestation verify "$subject" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/deploy-unit.yml" \
+              --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          else
+            echo "::warning title=Unsigned release::Deploying without a verified signature. The attest job says why."
+          fi
+          if [ "$KIND" = "files" ]; then
+            rm -rf "$UNIT/dist"
+            tar -xzf "$subject" -C "$UNIT"
+          fi
+      # Keyless: GitHub vouches for this job's environment and Azure hands back a
+      # short-lived token. These are identifiers, not secrets, set as VARIABLES
+      # on the GitHub Environment. See .specdev/deploy-platforms.md.
+      - name: Sign in to Azure
+        if: needs.gate.outputs.target == 'containerapps'
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # TODO: for any other target, install/auth your platform CLI here (flyctl, kubectl, vercel, ...)
       - id: deploy
         name: Promote to production (automatic)
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
         run: |
-          python .specdev/tools/deploy.py deploy --env production --tag "${{ needs.build.outputs.tag }}" --root '${{ inputs.unit }}'
+          python .specdev/tools/deploy.py deploy --env production --tag "${{ needs.build.outputs.tag }}" --digest "$DIGEST" --root '${{ inputs.unit }}'
           echo "url=$(python .specdev/tools/deploy.py url --env production --root '${{ inputs.unit }}')" >> "$GITHUB_OUTPUT"
 
   qa-prod:
@@ -159,29 +391,78 @@ jobs:
       target_url: ${{ needs.deploy-prod.outputs.url }}
       unit: ${{ inputs.unit }}
 
-  rollback:
-    needs: [build, deploy-staging, qa-staging, deploy-prod, qa-prod]
+  # One rollback job per environment, because a keyless identity belongs to an
+  # environment: a job without one cannot sign in to it. If you add required
+  # reviewers to an environment, its rollback waits for them too.
+  rollback-prod:
+    needs: [gate, build, deploy-prod, qa-prod]
+    if: failure() && needs.deploy-prod.result == 'success'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.x'
+      # Keyless: GitHub vouches for this job's environment and Azure hands back a
+      # short-lived token. These are identifiers, not secrets, set as VARIABLES
+      # on the GitHub Environment. See .specdev/deploy-platforms.md.
+      - name: Sign in to Azure
+        if: needs.gate.outputs.target == 'containerapps'
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # TODO: for any other target, install/auth your platform CLI here (same as the deploy jobs)
+      - name: Roll back production (only if prod got the bad release)
+        run: python .specdev/tools/deploy.py rollback --env production --tag "${{ needs.build.outputs.tag }}" --root '${{ inputs.unit }}'
+
+  rollback-staging:
+    needs: [gate, build, deploy-staging, qa-staging]
+    if: failure() && needs.qa-staging.result == 'failure'
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.x'
+      # Keyless: GitHub vouches for this job's environment and Azure hands back a
+      # short-lived token. These are identifiers, not secrets, set as VARIABLES
+      # on the GitHub Environment. See .specdev/deploy-platforms.md.
+      - name: Sign in to Azure
+        if: needs.gate.outputs.target == 'containerapps'
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # TODO: for any other target, install/auth your platform CLI here (same as the deploy jobs)
+      - name: Roll back staging (only if staging QA failed)
+        run: python .specdev/tools/deploy.py rollback --env staging --tag "${{ needs.build.outputs.tag }}" --root '${{ inputs.unit }}'
+
+  incident:
+    needs: [build, attest, deploy-staging, qa-staging, deploy-prod, qa-prod]
     if: failure()
     runs-on: ubuntu-latest
     permissions:
-      contents: write
       issues: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.x'
-      # TODO: install/auth your platform CLI here (same as the deploy jobs)
-      - name: Roll back production (only if prod got the bad release)
-        if: needs.deploy-prod.result == 'success'
-        run: python .specdev/tools/deploy.py rollback --env production --root '${{ inputs.unit }}'
-      - name: Roll back staging (only if staging QA failed)
-        if: needs.qa-staging.result == 'failure'
-        run: python .specdev/tools/deploy.py rollback --env staging --root '${{ inputs.unit }}'
       - name: Open incident issue
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             await github.rest.issues.create({
@@ -189,6 +470,6 @@ jobs:
               repo: context.repo.repo,
               title: `Deploy failed — ${{ inputs.unit }} — ${{ needs.build.outputs.tag }}`,
               labels: ['incident', 'deploy'],
-              body: `Post-deploy QA failed for unit \`${{ inputs.unit }}\`; auto-rollback triggered.\n\n` +
+              body: `The deploy chain failed for unit \`${{ inputs.unit }}\`. An environment that received the bad release is rolled back automatically; check the rollback jobs.\n\n` +
                     `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
             })

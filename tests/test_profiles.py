@@ -847,7 +847,8 @@ def test_secret_scan_and_sast_are_never_profile_gated():
     for job in doc["jobs"].values():
         for step in job.get("steps", []):
             name = str(step.get("name", ""))
-            if "Secret scan" in name or "SAST" in name or "gitleaks" in name:
+            if "Secret scan" in name or "SAST" in name or "gitleaks" in name \
+                    or "Dependency scan" in name:
                 assert "profiles" not in str(step.get("if", "")), \
                     f"floor step '{name}' must not be profile-gated"
 

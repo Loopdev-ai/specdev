@@ -24,7 +24,8 @@ Do this:
    assert a procedure only the newer skill and agents describe (the pre-PR
    review loop is part of a prod build's terminal state), so new tools with
    an old skill fail every prod build. Everything else under `.specdev/`
-   (spec, components, ADRs, `org.json`, `ci.json`, `guardrails.json`) is the repo's own and is
+   (spec, components, ADRs, `org.json`, `ci.json`, `guardrails.json`,
+   `osv-scanner.toml`) is the repo's own and is
    never replaced without being asked.
 3. Copy `${CLAUDE_PLUGIN_ROOT}/assets/workflows/*.yml` → `./.github/workflows/`
    (create the directory if needed; same no-overwrite rule).
@@ -34,6 +35,10 @@ Do this:
    `./.github/CODEOWNERS` (same no-overwrite rule; if the repo already has a
    CODEOWNERS file in any location, offer to add these lines to it instead).
    Ask who owns the pipeline and replace every `@REPLACE_ME`.
+3b3. **Action updates.** Copy `${CLAUDE_PLUGIN_ROOT}/assets/dependabot.yml` →
+   `./.github/dependabot.yml` (same no-overwrite rule; if one exists, offer to
+   add its `github-actions` entry). The workflows pin actions to commits, so
+   this is how they receive fixes.
 3a2. **Vendor the SpecDev skill + subagents for headless CI.** Copy
    `${CLAUDE_PLUGIN_ROOT}/skills/specdev/` → `./.claude/skills/specdev/` and
    `${CLAUDE_PLUGIN_ROOT}/agents/*.md` → `./.claude/agents/` (create the dirs;
@@ -126,11 +131,12 @@ until configured, so leave it alone if compliance isn't in scope.
 Then print this post-install checklist:
 
 - **Wire the four `post-dev-qa` gates — they ship RED on purpose.** Lint, unit
-  tests, coverage, and SAST/dependency-audit exit 1 with an actionable message
+  tests, coverage, and SAST exit 1 with an actionable message
   until you replace them with your stack's commands. A stub that `echo`s exits
   0, which would mean a QA gate reporting green while verifying nothing — and
   with automatic prod, that gate is most of what stands between a merge and
-  production. Also replace the build `TODO:`s (deploy/rollback/health are
+  production. The dependency scan is already real: commit lockfiles and pin
+  exact versions or it fails. Also replace the build `TODO:`s (deploy/rollback/health are
   already wired to the profile).
 - Fill real URLs and any `REPLACE_ME` params in `.specdev/deploy.profile.json`,
   and add the platform-CLI install/auth step noted in `deploy.yml`.
@@ -159,6 +165,11 @@ Then print this post-install checklist:
   a Spec PR (`spec/**`) to hand a prod build to the runner; push a `poc/**`
   branch for a hands-off poc build. Tune `.specdev/ci.json` (`runner`,
   `max_session_minutes`) — set `runner` to a self-hosted label for long builds.
+- Release signing works out of the box on public repositories. On a private one it
+  needs GitHub Enterprise Cloud: set the repository variable `SPECDEV_ATTEST` to
+  `true`. Otherwise releases deploy unsigned, with a warning.
+- Deploying to Azure Container Apps (`containerapps`): follow the keyless setup in
+  `.specdev/deploy-platforms.md`. Do not create an Azure client secret.
 - Create a `poc` GitHub Environment (isolated from staging/production) and fill
   `environments.poc.url` in `.specdev/deploy.profile.json`; poc builds deploy
   only there and never promote to prod.

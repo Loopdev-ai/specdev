@@ -82,7 +82,7 @@ def test_build_requires_the_api_key_via_job_level_env():
 # ---- 5: QA stubs must not report green ---------------------------------
 
 @pytest.mark.parametrize("gate", ["Lint", "Unit + integration tests",
-                                  "Coverage gate", "Dependency / SAST scan"])
+                                  "Coverage gate", "SAST scan"])
 def test_unwired_qa_gates_fail_instead_of_echoing(gate):
     """An `echo \"TODO\"` exits 0, so an unwired repo has a QA gate reporting
     green while verifying nothing — and with automatic prod this gate is most of

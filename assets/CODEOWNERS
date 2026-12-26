@@ -8,5 +8,6 @@
 /.specdev/tools/          @REPLACE_ME
 /.specdev/guardrails.json @REPLACE_ME
 /.specdev/units.json      @REPLACE_ME
+/.specdev/osv-scanner.toml @REPLACE_ME
 **/.specdev/ci.json       @REPLACE_ME
 **/.specdev/org.json      @REPLACE_ME

@@ -1,0 +1,9 @@
+# Accepted dependency findings, read by .specdev/tools/dep_scan.py. This is the
+# only osv-scanner.toml that counts, and pr-guard stops an agent-built PR from
+# editing it. A person adds an entry in its own PR. Always give a reason and an
+# expiry, so an accepted risk comes back for review.
+#
+# [[IgnoredVulns]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# ignoreUntil = 2027-03-31
+# reason = "Only reachable through the admin import, which is disabled."

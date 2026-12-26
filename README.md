@@ -164,10 +164,10 @@ IMPL PR  ──gate2: post-dev-qa (required checks)──merge─▶
 | Workflow | Trigger | Role |
 |----------|---------|------|
 | `spec-validate.yml` | PR to `spec/**` | Gate 1 — artifact completeness + REQ IDs + the recorded spec review loop |
-| `post-dev-qa.yml` | PR to `main` | Gate 2 — tests, security, coverage, trace gaps |
+| `post-dev-qa.yml` | PR to `main` | Gate 2 — tests, dependency scan, security, coverage, trace gaps |
 | `pr-guard.yml` | every PR | guardrails run from the base branch: protected paths, removed or weakened tests, PR size |
 | `org-adr-check.yml` | every PR | org-ADR gate — applicable org ADRs verified & hash-current |
-| `deploy.yml` | push to `main` | build, tag, staging→QA→auto-prod→QA, rollback |
+| `deploy.yml` | push to `main` | build, tag, sign, staging→QA→auto-prod→QA, rollback |
 | `post-deploy-qa.yml` | called by deploy | staging promotion gate + prod verification |
 | `traceability.yml` | after deploy | regenerate + commit the matrix |
 | `specdev-escapes.yml` | review on a `specdev/impl/**` PR | measurement only — counts bot and human review comments left after the pre-PR loop; never posts or fails |
@@ -350,7 +350,8 @@ stubs:**
 ## After `/specdev:init` — required wiring
 
 > The four stack-specific `post-dev-qa` gates (lint, unit tests, coverage,
-> SAST) ship **failing**, with a message naming what to replace. That is
+> SAST) ship **failing**, with a message naming what to replace. The dependency
+> scan is real as shipped and needs no wiring. That is
 > deliberate: a stub that `echo`s exits 0, so an unwired repo would have a QA
 > gate reporting green while verifying nothing.
 
@@ -429,7 +430,8 @@ Three properties keep the fast path from becoming an escape hatch:
 - **It fails closed.** Unconfigured governance, an unreachable index or an
   unparseable value all resolve to full production governance. Undeclared
   governance is never a discount.
-- **The floor is non-overridable.** The scope check, gitleaks, SAST,
+- **The floor is non-overridable.** The scope check, gitleaks, SAST, the
+  dependency scan,
   `arch_config.py`'s `secret_ref` rule, poc-scoped org ADRs, one passing smoke
   test, and a filled-in `## Findings` section are applied *after* the table and
   cannot be switched off by it. Credential protection is not ceremony.
@@ -600,6 +602,38 @@ one, so the review loop and the human reviewer still matter.
 
 **The first PR that installs it is not guarded**, since the base branch does not
 have it yet. Review that one by hand.
+
+### Supply chain
+
+- **Actions are pinned to commits.** A tag such as `@v4` can be moved to
+  different code. `.github/dependabot.yml` proposes updates weekly, after a
+  seven-day wait, for a person to review. The gitleaks and OSV-Scanner binaries
+  are checked against a recorded SHA-256 before they run; Dependabot does not
+  track those two, so upgrade them by hand.
+- **Dependencies are scanned on every implementation PR.** `dep_scan.py` fails on
+  a known vulnerable or malicious package, a manifest without a lockfile, and a
+  dependency without an exact version. It sends package names and versions to
+  osv.dev. To accept a finding, a person adds it to `.specdev/osv-scanner.toml`
+  in its own PR. A lookalike package nobody has reported yet will pass, so
+  review new dependencies.
+- **Releases are signed and checked.** `deploy-unit.yml` signs what it built,
+  with its bill of materials, in a job that runs none of the product's code. The
+  staging and production jobs refuse a release whose signature does not match
+  this repository, workflow and commit, and they deploy the files or image digest
+  they verified. Check one yourself with
+  `gh attestation verify release.tgz --repo OWNER/REPO --signer-workflow OWNER/REPO/.github/workflows/deploy-unit.yml`.
+- **Azure needs no stored key.** The `containerapps` target signs in with a
+  short-lived token tied to one GitHub Environment. Setup is in
+  `.specdev/deploy-platforms.md`.
+
+Three limits. Private repositories can sign only on GitHub Enterprise Cloud (set
+the repository variable `SPECDEV_ATTEST` to `true`); elsewhere they deploy
+unsigned with a warning. Platforms that build from source, such as Fly or
+Vercel, give the pipeline no artifact to sign. A rollback redeploys the previous
+release tag and does not check its signature again.
+
+**Upgrading from 0.8 or earlier:** take the tools and workflows together. A unit
+with unlocked or vulnerable dependencies will start failing Gate 2.
 
 ### Two things GitHub will not do for a bot
 
