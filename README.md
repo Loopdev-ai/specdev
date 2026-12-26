@@ -194,7 +194,8 @@ properties keep an unattended run honest:
   at turn 35 of 200 with five waves untouched, and stopped again after 6 turns
   once the prompt was sharpened. So continuation is mechanical: up to
   `max_build_attempts`, as further steps in the same job, and only while the
-  terminal state is unreached, spend is under `continuation_cap_usd`, and the
+  terminal state is unreached, spend across all attempts is under
+  `continuation_cap_usd`, the circuit breaker has not tripped, and the
   previous attempt actually committed something. That last condition is what
   makes the loop safe — an attempt that achieved nothing does not buy another.
   The cap is a **start gate**, not a ceiling: it bounds whether the next

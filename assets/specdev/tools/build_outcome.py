@@ -68,6 +68,7 @@ Usage:
 """
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -726,8 +727,41 @@ def stop_decision(root=".", feat="", mode="prod", base="main", repo_dir=".",
                        f"stop.")}
 
 
+def attempt_cost(execution_file) -> float | None:
+    """What one attempt cost, from the message log claude-code-action writes.
+    The action has no cost output of its own. None means unknown, never $0."""
+    try:
+        msgs = json.loads(Path(execution_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for m in reversed(msgs if isinstance(msgs, list) else []):
+        if isinstance(m, dict) and m.get("type") == "result":
+            return _usd(m.get("total_cost_usd"))
+    return None
+
+
+def _usd(value) -> float | None:
+    """A usable dollar amount, or None. `nan` compares false with everything,
+    so it would otherwise slip under any cap."""
+    if isinstance(value, bool):
+        return None
+    try:
+        f = float(str(value).strip())
+    except ValueError:
+        return None
+    return f if math.isfinite(f) and f >= 0 else None
+
+
+def total_spent(spent) -> float | None:
+    """The sum of a comma-separated list, one figure per attempt. One unreadable
+    figure makes the total unknown."""
+    parts = [_usd(p) for p in str(spent or "").split(",")]
+    return None if None in parts else sum(parts)
+
+
 def continuation_gate(rec: dict, attempt: int, max_attempts, spent, cap,
-                      head_before: str = "", head_now: str = "") -> dict:
+                      head_before: str = "", head_now: str = "",
+                      breaker: dict | None = None) -> dict:
     """Should the build get another attempt in this same job?
 
     A coordinator that ends its turn ends the run — headlessly, that is the
@@ -753,23 +787,24 @@ def continuation_gate(rec: dict, attempt: int, max_attempts, spent, cap,
     if attempt >= max_attempts:
         reasons.append(f"attempt {attempt} of {max_attempts} - no attempts left")
 
+    # The breaker's trip outlasts the attempt: it would deny every call the
+    # next one made, and a budget trip is a person's decision, not a retry.
+    if (breaker or {}).get("tripped"):
+        reasons.append("the circuit breaker tripped")
+
     # An unreadable cost stops the loop. The breaker's figure reads
     # "unavailable" on hosted runners by design, so this must come from the
-    # action's own total_cost_usd — and treating unknown as zero is exactly
-    # the mistake the cost reporting already refuses to make elsewhere.
-    try:
-        spent_f = float(str(spent).strip())
-    except (TypeError, ValueError):
-        spent_f = None
-    try:
-        cap_f = float(str(cap).strip())
-    except (TypeError, ValueError):
-        cap_f = None
+    # action's own log (attempt_cost) — and treating unknown as zero is exactly
+    # the mistake the cost reporting already refuses to make elsewhere. The
+    # total covers EVERY attempt so far: judging each alone would let three
+    # $20 attempts run under a $25 cap.
+    spent_f = total_spent(spent)
+    cap_f = _usd(cap)
     if cap_f is None or cap_f <= 0:
         reasons.append("no continuation spend cap is configured")
     elif spent_f is None:
         reasons.append(
-            "this attempt's cost could not be read from the build action, so "
+            "an attempt's cost could not be read from the build action, so "
             "the next attempt would be unbudgeted - stopping rather than "
             "treating unknown as $0")
     elif spent_f >= cap_f:
@@ -903,8 +938,8 @@ def _md_report(rec: dict, breaker: dict | None) -> str:
                 f"- Cost: **not measured** — the ${ceiling} ceiling was "
                 f"INACTIVE for this run. Mid-run cost is read best-effort from "
                 f"the agent transcript and was never readable here; this is "
-                f"NOT $0 spent. The real figure is the build action's own "
-                f"`total_cost_usd` output.")
+                f"NOT $0 spent. The real figure is `total_cost_usd` in "
+                f"the 'Read what attempt N cost' steps.")
         else:
             lines.append(f"- Cost: ${breaker.get('cost_usd', 0)} / ${ceiling}"
                          f" (source: {source})")
@@ -977,6 +1012,10 @@ def main() -> int:
                          "(default: cwd)")
     pv.add_argument("--json-out", default=None)
 
+    pc = sub.add_parser("attempt-cost", help="print usd=<cost>, empty if "
+                        "unknown, from claude-code-action's execution file")
+    pc.add_argument("--execution-file", default="")
+
     pg = sub.add_parser("continue-gate")
     pg.add_argument("--feat", required=True)
     pg.add_argument("--mode", required=True, choices=("prod", "poc"))
@@ -988,7 +1027,9 @@ def main() -> int:
     pg.add_argument("--author", default=None)
     pg.add_argument("--attempt", type=int, required=True)
     pg.add_argument("--max-attempts", default="1")
-    pg.add_argument("--spent", default="")
+    pg.add_argument("--spent", default="",
+                    help="what each attempt so far cost, comma-separated")
+    pg.add_argument("--breaker-json", default=None)
     pg.add_argument("--cap", default="")
     pg.add_argument("--head-before", default="")
     pg.add_argument("--head-now", default="")
@@ -1094,14 +1135,27 @@ def main() -> int:
             print(json.dumps(decision))
         return 0
 
+    if args.cmd == "attempt-cost":
+        cost = attempt_cost(args.execution_file)
+        print(f"usd={'' if cost is None else cost}")
+        print("total_cost_usd: " + ("could not be read" if cost is None
+                                    else f"{cost:.2f}"), file=sys.stderr)
+        return 0
+
     if args.cmd == "continue-gate":
         authors = [a.strip() for a in (args.author or "").split(",") if a.strip()]
         rec = verify(args.root, args.feat, args.mode, args.unit, args.base,
                      args.repo, since=args.since, author=authors,
                      repo_dir=args.repo_dir)
+        breaker = None
+        if args.breaker_json and Path(args.breaker_json).exists():
+            try:
+                breaker = json.loads(Path(args.breaker_json).read_text("utf-8"))
+            except ValueError:
+                breaker = {"tripped": True}  # unreadable: do not spend on it
         gate = continuation_gate(rec, args.attempt, args.max_attempts,
                                  args.spent, args.cap,
-                                 args.head_before, args.head_now)
+                                 args.head_before, args.head_now, breaker)
         print(f"go={'true' if gate['go'] else 'false'}")
         if gate["go"]:
             print(f"::notice title=Continuing::Attempt {gate['next_attempt']} of "
