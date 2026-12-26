@@ -18,6 +18,7 @@ sees it as "the pipeline does not start".
 These tests install the template into a scratch tree and check the pairs.
 """
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -252,3 +253,47 @@ def test_the_review_ledger_runs_from_its_installed_path(installed):
         cwd=str(installed), capture_output=True, text=True)
     assert p.returncode == 0, p.stderr
     assert "not-started" in p.stdout and "of 10" in p.stdout
+
+
+def _expression_problems(name, doc):
+    """Two mistakes that stop a workflow from starting, with no job and no log:
+    `runner` in workflow- or job-level env, where GitHub does not define it, and
+    an expression YAML cut short because a plain value contained ` #`."""
+    out = []
+
+    def walk(node, where):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                walk(v, f"{where}.{k}")
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                walk(v, f"{where}[{i}]")
+        elif isinstance(node, str) and node.count("${{") > node.count("}}"):
+            out.append(f"{name}{where}: expression never closes")
+    walk(doc, "")
+    envs = {"env": doc.get("env")}
+    for job_id, job in (doc.get("jobs") or {}).items():
+        envs[f"jobs.{job_id}.env"] = job.get("env")
+    for where, env in envs.items():
+        for k, v in (env or {}).items():
+            if re.search(r"\$\{\{[^}]*\brunner\.", str(v)):
+                out.append(f"{name}.{where}.{k}: `runner` is not available here")
+    return out
+
+
+def test_no_workflow_is_rejected_before_it_starts(installed):
+    """specdev-build.yml shipped with both, so no CI build could start."""
+    problems = [p for name, doc in _workflows(installed).items()
+                for p in _expression_problems(name, doc)]
+    assert not problems, "\n".join(problems)
+
+
+def test_the_startup_check_catches_both_mistakes():
+    broken = yaml.safe_load("""
+jobs:
+  build:
+    env:
+      A: ${{ runner.temp }}/x
+      B: ${{ x && 'see ## Heading' }}
+""")
+    assert len(_expression_problems("w", broken)) == 2
