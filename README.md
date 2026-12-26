@@ -165,6 +165,7 @@ IMPL PR  ──gate2: post-dev-qa (required checks)──merge─▶
 |----------|---------|------|
 | `spec-validate.yml` | PR to `spec/**` | Gate 1 — artifact completeness + REQ IDs + the recorded spec review loop |
 | `post-dev-qa.yml` | PR to `main` | Gate 2 — tests, security, coverage, trace gaps |
+| `pr-guard.yml` | every PR | guardrails run from the base branch: protected paths, removed or weakened tests, PR size |
 | `org-adr-check.yml` | every PR | org-ADR gate — applicable org ADRs verified & hash-current |
 | `deploy.yml` | push to `main` | build, tag, staging→QA→auto-prod→QA, rollback |
 | `post-deploy-qa.yml` | called by deploy | staging promotion gate + prod verification |
@@ -557,6 +558,7 @@ Branch-protection and CI notes that matter:
   |---|---|
   | `spec-validate.yml` | `spec-validate summary` |
   | `post-dev-qa.yml` | `post-dev-qa summary` |
+  | `pr-guard.yml` | `pr-guard summary` |
   | `compliance.yml` | `compliance summary` |
   | `org-adr-check.yml` | `org-adr-check summary` |
   | `arch-config-validate.yml` | `arch-config-validate summary` |
@@ -564,6 +566,40 @@ Branch-protection and CI notes that matter:
   (They were all called `summary` before, which branch protection matches by
   name — so requiring one required all five ambiguously and there was no way to
   require exactly one.)
+
+- **Apply the rules to administrators too** ("Do not allow bypassing the above
+  settings", `enforce_admins: true` in the API). A gate the most privileged
+  account can skip is a convention. Also require review from Code Owners, once
+  `.github/CODEOWNERS` names real owners.
+
+### Guardrails an agent cannot edit
+
+The other gates run from the pull request's own checkout, and in a single-root
+repo the scope check allows every path. Without more, a build could edit
+`.specdev/tools/`, raise its own limits in `ci.json` or delete a failing test,
+and each check would pass on its own terms.
+
+`pr-guard.yml` closes that. It runs the base branch's copy of `pr_guard.py`
+against the base branch's `.specdev/guardrails.json`, and reads the pull request
+only as a diff, never executing it. An agent-built PR fails when it
+
+- touches a protected path (workflows, gate scripts, `.claude/`, limits,
+  classification, code owners, the guardrails themselves),
+- deletes a test file, or leaves one with fewer cases or assertions or more
+  skips, or
+- exceeds `max_files` or `max_lines`. The defaults, 80 files and 3000 lines
+  outside lockfiles and `.specdev/`, are starting points. Tune them.
+
+On a PR that is not agent-built the same findings are warnings, unless
+`enforce` is `all`. No label or comment waives a finding, because the build's
+own token could add one. When a feature legitimately removes a test, a person
+merges a `test_waivers` entry first, in its own PR.
+
+It counts tests by pattern. It cannot tell a meaningful assertion from an empty
+one, so the review loop and the human reviewer still matter.
+
+**The first PR that installs it is not guarded**, since the base branch does not
+have it yet. Review that one by hand.
 
 ### Two things GitHub will not do for a bot
 

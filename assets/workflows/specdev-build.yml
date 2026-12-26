@@ -803,6 +803,22 @@ jobs:
           python .specdev/tools/units.py scope-check \
             --unit "$UNIT" --changed-from "${{ steps.start.outputs.sha }}"
 
+      # Early warning, on the runner, for what pr-guard.yml will refuse on the
+      # PR: edits to the gates, removed or weakened tests, an oversized diff.
+      # The guard and its policy come from the base branch, because the agent
+      # could have edited the copies in this working tree. The agent also had a
+      # shell here, so this step is a convenience. The PR check, which runs
+      # where no agent ran, is the control.
+      - name: Post-build guardrails
+        if: always() && steps.start.outputs.sha != ''
+        run: |
+          set -euo pipefail
+          git fetch --quiet origin "$BASE_BRANCH"
+          TRUSTED=$(git rev-parse FETCH_HEAD)
+          git show "${TRUSTED}:.specdev/tools/pr_guard.py" > "${RUNNER_TEMP}/pr_guard.py"
+          python "${RUNNER_TEMP}/pr_guard.py" check --agent \
+            --base "$TRUSTED" --head HEAD
+
       - name: Circuit breaker verdict
         if: always()
         run: python .specdev/tools/circuit_breaker.py verdict

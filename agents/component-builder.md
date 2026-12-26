@@ -31,7 +31,10 @@ guess at scope or touch components you weren't assigned.
    code's style, naming, and idioms.
 3. Stay inside your component's files and contract. Do not edit other
    components, shared config, or CI. If you discover a cross-component problem,
-   report it — don't fix it.
+   report it — don't fix it. Never edit the gates (`.github/`, `.claude/`,
+   `.specdev/tools/`, `guardrails.json`, `ci.json`), and never delete, skip or
+   thin out an existing test to get to green: `pr-guard` fails the PR from the
+   base branch's rules. If a test is wrong or obsolete, report `blocked`.
 4. **Run this component's tests and confirm they pass. Red = blocked:** if any
    test fails or any of your REQs has no test, do not report "built" — report
    `blocked` with the failing test and the smallest excerpt needed to act. The

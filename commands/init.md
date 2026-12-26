@@ -24,12 +24,16 @@ Do this:
    assert a procedure only the newer skill and agents describe (the pre-PR
    review loop is part of a prod build's terminal state), so new tools with
    an old skill fail every prod build. Everything else under `.specdev/`
-   (spec, components, ADRs, `org.json`, `ci.json`) is the repo's own and is
+   (spec, components, ADRs, `org.json`, `ci.json`, `guardrails.json`) is the repo's own and is
    never replaced without being asked.
 3. Copy `${CLAUDE_PLUGIN_ROOT}/assets/workflows/*.yml` → `./.github/workflows/`
    (create the directory if needed; same no-overwrite rule).
 3b. Copy `${CLAUDE_PLUGIN_ROOT}/assets/gitleaks.toml` → `./.gitleaks.toml` (same
    no-overwrite rule) so the secret-scan gate allowlists test fixtures.
+3b2. **Code owners.** Copy `${CLAUDE_PLUGIN_ROOT}/assets/CODEOWNERS` →
+   `./.github/CODEOWNERS` (same no-overwrite rule; if the repo already has a
+   CODEOWNERS file in any location, offer to add these lines to it instead).
+   Ask who owns the pipeline and replace every `@REPLACE_ME`.
 3a2. **Vendor the SpecDev skill + subagents for headless CI.** Copy
    `${CLAUDE_PLUGIN_ROOT}/skills/specdev/` → `./.claude/skills/specdev/` and
    `${CLAUDE_PLUGIN_ROOT}/agents/*.md` → `./.claude/agents/` (create the dirs;
@@ -134,6 +138,11 @@ Then print this post-install checklist:
   PR review. Require the `summary` job, never the matrix legs — leg names are
   dynamic, so branch protection cannot require them and a newly added governed
   unit would arrive as a silently unrequired check.
+- Require the **`pr-guard summary`** check on `main`. It runs from the base
+  branch, so it starts working on the first PR AFTER the one that installs it.
+  Tune the size limits in `.specdev/guardrails.json`.
+- Branch protection on `main`: also require review from Code Owners, and do not
+  allow administrators to bypass the rules.
 - Require the `spec-validate` **`summary`** check on `spec/**` branches.
 - If org governance was configured (3c): mark the `org-adr-check` **`summary`**
   job a required status check; if the governance repo is private, add a read-only PAT as the

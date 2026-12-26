@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "_help": "Pull request guardrails, read by .specdev/tools/pr_guard.py from the BASE branch, never from the pull request. protected_paths: files an agent-built PR may not touch (the guard's own files, .github/ and .specdev/tools/ stay protected even if removed here). max_files / max_lines: size limits after size_exclude. test_waivers: test files an agent-built PR may delete or reduce - merge the waiver first, in its own PR. enforce: 'agent' fails agent-built PRs and only warns on others; 'all' fails every PR.",
+  "enforce": "agent",
+  "agent_branches": ["specdev/impl/**", "poc/**"],
+  "agent_emails": ["specdev-bot@users.noreply.github.com"],
+  "protected_paths": [
+    ".github/**",
+    ".claude/**",
+    "**/CLAUDE.md",
+    "**/AGENTS.md",
+    "CODEOWNERS",
+    "docs/CODEOWNERS",
+    ".gitleaks.toml",
+    ".specdev/tools/**",
+    ".specdev/guardrails.json",
+    ".specdev/units.json",
+    "**/.specdev/ci.json",
+    "**/.specdev/org.json"
+  ],
+  "max_files": 80,
+  "max_lines": 3000,
+  "size_exclude": [
+    "**/.specdev/**",
+    "**/package-lock.json",
+    "**/pnpm-lock.yaml",
+    "**/yarn.lock",
+    "**/poetry.lock",
+    "**/uv.lock",
+    "**/Cargo.lock",
+    "**/go.sum"
+  ],
+  "test_waivers": []
+}
