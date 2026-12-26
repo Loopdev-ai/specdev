@@ -1387,8 +1387,61 @@ def test_continuation_is_steps_in_one_job_never_a_self_dispatch():
     assert t.count("uses: anthropics/claude-code-action@v1") >= 2, \
         "continuation must be additional steps in the same job"
     assert "continue-gate" in t
-    assert "steps.agent1.outputs.total_cost_usd" in t, \
-        "cost must come from the action's own output, not the breaker's"
+    assert "steps.agent1.outputs.execution_file" in t, \
+        "cost must come from the action's own log, not the breaker's"
+
+
+def test_the_cap_counts_every_attempt_not_just_the_last():
+    assert _gate(attempt=2, spent="20,4.99")["go"] is True
+    g = _gate(attempt=2, spent="20,20")
+    assert g["go"] is False and g["spent_usd"] == 40
+
+
+@pytest.mark.parametrize("spent", ["nan", "-1", "inf", "3,", ",3", "3,nan"])
+def test_a_cost_that_is_not_an_amount_stops_the_loop(spent):
+    assert _gate(attempt=2, spent=spent)["go"] is False
+
+
+def test_a_tripped_breaker_is_not_retried():
+    args = ({"ok": False}, 1, 3, "1", "25", "a", "b")
+    assert bo.continuation_gate(*args, {"tripped": False})["go"] is True
+    assert bo.continuation_gate(*args, {"tripped": True})["go"] is False
+
+
+@pytest.mark.parametrize("log,cost", [
+    ([{"type": "system"}, {"type": "result", "total_cost_usd": 4.25}], "4.25"),
+    ([{"type": "result", "total_cost_usd": 0}], "0.0"),
+    ([{"type": "result"}], ""), ([{"type": "assistant"}], ""),
+    ({"type": "result"}, ""), ("{broken", ""), (None, "")])
+def test_attempt_cost_reads_the_actions_log(tmp_path, log, cost):
+    f = tmp_path / "log.json"
+    if log is not None:
+        f.write_text(log if isinstance(log, str) else json.dumps(log),
+                     encoding="utf-8")
+    p = subprocess.run([sys.executable, bo.__file__, "attempt-cost",
+                        "--execution-file", str(f)],
+                       capture_output=True, encoding="utf-8")
+    assert p.returncode == 0, p.stderr
+    assert p.stdout == f"usd={cost}\n"
+
+
+def test_the_workflow_feeds_the_gate_real_costs():
+    """It read an output the action does not have, so the gate always saw an
+    unknown cost and no build was ever continued."""
+    yaml = pytest.importorskip("yaml")
+    t = wf("specdev-build.yml")
+    assert "outputs.total_cost_usd" not in t
+    steps = yaml.safe_load(t)["jobs"]["build"]["steps"]
+    order = [s.get("id") for s in steps]
+    by_id = {s["id"]: s for s in steps if s.get("id")}
+    for n in (1, 2, 3):
+        assert order.index(f"cost{n}") == order.index(f"agent{n}") + 1
+        assert 'mv "$EXEC_FILE"' in by_id[f"cost{n}"]["run"], \
+            "a crashed attempt must not inherit the previous one's log"
+    assert "cost1.outputs.usd" in by_id["gate1"]["run"]
+    assert "cost1.outputs.usd }},${{ steps.cost2.outputs.usd" in by_id["gate2"]["run"]
+    for g in ("gate1", "gate2"):
+        assert "--breaker-json" in by_id[g]["run"]
 
 
 def test_continuation_is_configurable_and_shipped_on():
@@ -1420,7 +1473,7 @@ def test_the_breaker_state_is_not_a_dotfile_and_is_uploaded():
     silently never arrived — and if-no-files-found: warn stayed quiet because
     the other two paths matched."""
     t = wf("specdev-build.yml")
-    m = re.search(r"BREAKER_STATE:\s*(\S+)", t)
+    m = re.search(r"echo \"BREAKER_STATE=([^\"]+)\"", t)
     assert m, "the breaker state path must be declared"
     assert not Path(m.group(1)).name.startswith("."), \
         "a dotfile is skipped by the artifact globber"

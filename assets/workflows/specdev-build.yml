@@ -203,13 +203,10 @@ jobs:
       # Set only on a resume a person approved after a budget assessment.
       RESUME_BUDGET: ${{ inputs.resume_budget_usd }}
       RESUME_SCOPE: ${{ inputs.scope }}
-      RESUME_NOTE: ${{ inputs.resume_budget_usd != '' && format('THIS RUN RESUMES A BUILD THAT STOPPED FOR BUDGET. {0} read <unit>/.specdev/ASSESSMENT.md and approved USD {1} more, scope {2}. {3}', github.actor, inputs.resume_budget_usd, inputs.scope, inputs.scope == 'must-only' && 'Every should/could REQ with no linked test is now marked Deferred in spec.md - do not build those, and list each under PR_BODY.md ## Deferred requirements.' || 'Finish the full scope.') || '' }}
-      # NOT a dotfile: actions/upload-artifact's globber skips hidden files,
-      # so `.specdev-breaker.json` never reached the artifact and
-      # if-no-files-found: warn stayed silent because the other two paths
-      # matched. Also kept under runner.temp with them, so the upload does
-      # not span two roots.
-      BREAKER_STATE: ${{ runner.temp }}/specdev-breaker-state.json
+      # A block scalar because the text contains ` #`, which starts a comment in a
+      # plain YAML value and would cut the expression in half.
+      RESUME_NOTE: >-
+        ${{ inputs.resume_budget_usd != '' && format('THIS RUN RESUMES A BUILD THAT STOPPED FOR BUDGET. {0} read <unit>/.specdev/ASSESSMENT.md and approved USD {1} more, scope {2}. {3}', github.actor, inputs.resume_budget_usd, inputs.scope, inputs.scope == 'must-only' && 'Every should/could REQ with no linked test is now marked Deferred in spec.md - do not build those, and list each under PR_BODY.md ## Deferred requirements.' || 'Finish the full scope.') || '' }}
       # The continuation prompt. Deliberately short and identical for every
       # attempt: the checkpoint is the state, not this text.
       CONTINUE_PROMPT: |
@@ -249,6 +246,15 @@ jobs:
       terminal_ok: ${{ steps.verify.outputs.ok }}
       checkpoint_ref: ${{ steps.checkpoint.outputs.ref }}
     steps:
+      # Set here because the `runner` context does not exist in job-level `env`;
+      # using it there makes GitHub reject the whole workflow.
+      # NOT a dotfile: actions/upload-artifact's globber skips hidden files,
+      # so `.specdev-breaker.json` never reached the artifact and
+      # if-no-files-found: warn stayed silent because the other two paths
+      # matched. Also kept under the runner's temp with them, so the upload
+      # does not span two roots.
+      - name: Choose where the circuit breaker keeps its state
+        run: echo "BREAKER_STATE=${RUNNER_TEMP}/specdev-breaker-state.json" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -595,12 +601,23 @@ jobs:
       # section "Two things GitHub will not do for a bot".)
       #
       # Every gate condition must hold: terminal state unreached, attempts
-      # left, spend under the cap, AND the previous attempt actually committed
-      # something. That last one is what makes the loop safe — an attempt that
+      # left, spend across ALL attempts under the cap, the circuit breaker not
+      # tripped, AND the previous attempt actually committed something. That last one is what makes the loop safe — an attempt that
       # achieved nothing does not buy another. Cost comes from the ACTION's
-      # own output, never the breaker's (which reads "unavailable" on hosted
+      # own log, never the breaker's (which reads "unavailable" on hosted
       # runners by design); unreadable stops the loop rather than continuing
       # unbudgeted.
+      # The action has no cost output, so read its log. Moved aside first: if the
+      # next attempt crashes, the action reports whatever file is still there.
+      - id: cost1
+        name: Read what attempt 1 cost
+        if: always()
+        env:
+          EXEC_FILE: ${{ steps.agent1.outputs.execution_file }}
+        run: |
+          LOG="${RUNNER_TEMP}/attempt-1.json"
+          if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then mv "$EXEC_FILE" "$LOG"; fi
+          python .specdev/tools/build_outcome.py attempt-cost --execution-file "$LOG" >> "$GITHUB_OUTPUT"
       - id: gate1
         name: Decide whether to continue (attempt 1)
         if: always()
@@ -611,7 +628,7 @@ jobs:
             --feat "$FEAT" --mode "$MODE" --unit "$UNIT" \
             --base "${{ github.event.repository.default_branch }}" \
             --repo-dir . --attempt 1 --max-attempts "$MAX_ATTEMPTS" \
-            --spent "${{ steps.agent1.outputs.total_cost_usd }}" \
+            --spent "${{ steps.cost1.outputs.usd }}" --breaker-json "$BREAKER_STATE" \
             --cap "$CONTINUATION_CAP_USD" \
             --head-before "${{ steps.head0.outputs.sha }}" \
             --head-now "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -632,6 +649,17 @@ jobs:
             --settings "${{ runner.temp }}/breaker-settings.json"
             --allowedTools "Task,Agent,Skill,Read,Write,Edit,Glob,Grep,Bash,TodoWrite"
             --disallowedTools "WebFetch,WebSearch,Bash(curl:*),Bash(wget:*),Bash(ssh:*),Bash(scp:*),Bash(aws:*),Bash(az:*),Bash(gcloud:*),Bash(gh pr review:*),Bash(gh pr merge:*),Bash(gh pr create:*)"
+      # The action has no cost output, so read its log. Moved aside first: if the
+      # next attempt crashes, the action reports whatever file is still there.
+      - id: cost2
+        name: Read what attempt 2 cost
+        if: always() && steps.gate1.outputs.go == 'true'
+        env:
+          EXEC_FILE: ${{ steps.agent2.outputs.execution_file }}
+        run: |
+          LOG="${RUNNER_TEMP}/attempt-2.json"
+          if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then mv "$EXEC_FILE" "$LOG"; fi
+          python .specdev/tools/build_outcome.py attempt-cost --execution-file "$LOG" >> "$GITHUB_OUTPUT"
       - id: gate2
         name: Decide whether to continue (attempt 2)
         if: always() && steps.gate1.outputs.go == 'true'
@@ -642,7 +670,7 @@ jobs:
             --feat "$FEAT" --mode "$MODE" --unit "$UNIT" \
             --base "${{ github.event.repository.default_branch }}" \
             --repo-dir . --attempt 2 --max-attempts "$MAX_ATTEMPTS" \
-            --spent "${{ steps.agent2.outputs.total_cost_usd }}" \
+            --spent "${{ steps.cost1.outputs.usd }},${{ steps.cost2.outputs.usd }}" --breaker-json "$BREAKER_STATE" \
             --cap "$CONTINUATION_CAP_USD" \
             --head-before "${{ steps.head1.outputs.sha }}" \
             --head-now "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -659,6 +687,18 @@ jobs:
             --settings "${{ runner.temp }}/breaker-settings.json"
             --allowedTools "Task,Agent,Skill,Read,Write,Edit,Glob,Grep,Bash,TodoWrite"
             --disallowedTools "WebFetch,WebSearch,Bash(curl:*),Bash(wget:*),Bash(ssh:*),Bash(scp:*),Bash(aws:*),Bash(az:*),Bash(gcloud:*),Bash(gh pr review:*),Bash(gh pr merge:*),Bash(gh pr create:*)"
+
+      # The action has no cost output, so read its log. Moved aside first: if the
+      # next attempt crashes, the action reports whatever file is still there.
+      - id: cost3
+        name: Read what attempt 3 cost
+        if: always() && steps.gate2.outputs.go == 'true'
+        env:
+          EXEC_FILE: ${{ steps.agent3.outputs.execution_file }}
+        run: |
+          LOG="${RUNNER_TEMP}/attempt-3.json"
+          if [ -n "$EXEC_FILE" ] && [ -f "$EXEC_FILE" ]; then mv "$EXEC_FILE" "$LOG"; fi
+          python .specdev/tools/build_outcome.py attempt-cost --execution-file "$LOG" >> "$GITHUB_OUTPUT"
 
       # ── Everything below runs on success, failure, timeout and circuit-break
       # alike. The failing run is precisely the one whose checkpoint and denial
@@ -717,7 +757,7 @@ jobs:
             --feat "$FEAT" --mode "$MODE" --base "origin/${BASE_BRANCH}" \
             --unit "$UNIT" --breaker-json "$BREAKER_STATE" \
             --attempts-used "$N" --max-attempts "${MAX_ATTEMPTS:-0}" \
-            --spent "${{ steps.agent1.outputs.total_cost_usd }},${{ steps.agent2.outputs.total_cost_usd }},${{ steps.agent3.outputs.total_cost_usd }}" \
+            --spent "${{ steps.cost1.outputs.usd }},${{ steps.cost2.outputs.usd }},${{ steps.cost3.outputs.usd }}" \
             --cap "${CONTINUATION_CAP_USD:-0}" \
             --stop-state "${SPECDEV_STOP_STATE:-}" \
             --max-stop-blocks "${SPECDEV_MAX_STOP_BLOCKS:-0}" \
