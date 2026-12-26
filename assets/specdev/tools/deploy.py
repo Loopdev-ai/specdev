@@ -13,6 +13,10 @@ Usage:
     deploy.py health   --url https://...           [--dry-run]
     deploy.py url      --env staging
     deploy.py target                               # 'manual' = nothing to deploy
+    deploy.py image                                # container repository, or empty
+
+`deploy --digest sha256:...` deploys that exact image instead of whatever the
+release tag points at now (containerapps).
 """
 import argparse
 import json
@@ -64,6 +68,7 @@ REQUIRED = {
     "netlify": ["app"],
     "kubernetes": ["app", "namespace", "image"],
     "cloudrun": ["app", "image", "region", "project"],
+    "containerapps": ["app", "resource_group", "image"],
     "helm": ["release", "chart", "namespace"],
     "serverless": [],
     "sam": [],
@@ -71,6 +76,7 @@ REQUIRED = {
     "manual": [],
 }
 
+DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 PLACEHOLDER_RE = re.compile(r"REPLACE_ME|example\.com|[<>]", re.I)
 
 
@@ -106,6 +112,9 @@ RECIPES = {
     "cloudrun": {
         "deploy": "gcloud run deploy {app} --image {image}:{tag} --region {region} --project {project} --quiet",
     },
+    "containerapps": {
+        "deploy": "az containerapp update --name {app} --resource-group {resource_group} --image {image_ref} --output none",
+    },
     "script": {
         "deploy": "bash .specdev/deploy/deploy.sh {env} {tag}",
         "native_rollback": "bash .specdev/deploy/rollback.sh {env}",
@@ -114,7 +123,8 @@ RECIPES = {
 }
 
 CTX_KEYS = ("app", "tag", "env", "url", "prod_flag", "health_path",
-            "chart", "namespace", "release", "image", "registry", "region", "project")
+            "chart", "namespace", "release", "image", "registry", "region", "project",
+            "resource_group")
 
 
 def load_profile() -> dict:
@@ -140,12 +150,13 @@ def read_target() -> str:
         return "manual"
 
 
-def ctx(profile: dict, env: str = "", tag: str = "") -> dict:
+def ctx(profile: dict, env: str = "", tag: str = "", digest: str = "") -> dict:
     c = {k: "" for k in CTX_KEYS}
     c.update(profile.get("params", {}))
     # Per-environment param overrides (e.g. a distinct app/namespace per env).
     c.update(profile.get("environments", {}).get(env, {}).get("params", {}))
     c["env"], c["tag"] = env, tag
+    c["image_ref"] = f"{c['image']}@{digest}" if digest else f"{c['image']}:{tag}"
     c["health_path"] = profile.get("health_path", "/health")
     c["url"] = profile.get("environments", {}).get(env, {}).get("url", "")
     c["prod_flag"] = "--prod" if env == "production" else ""
@@ -158,27 +169,43 @@ def run(cmd: str, dry: bool) -> None:
         subprocess.run(cmd, shell=True, check=True)
 
 
-def previous_tag() -> str | None:
+RELEASE_TAG_RE = re.compile(r"^(.*?)\d{8}-[0-9a-f]{7}$")
+
+
+def previous_tag(current: str = "") -> str | None:
+    """The release before `current`. With several units in one repo the newest
+    tags belong to whichever unit deployed last, so when the caller names the
+    release it shipped, only tags with that unit's prefix are considered."""
     try:
         out = subprocess.check_output(
             ["git", "tag", "--sort=-creatordate"], text=True, stderr=subprocess.DEVNULL)
     except Exception:
         return None
     tags = [t for t in out.splitlines() if t.strip()]
+    if m := RELEASE_TAG_RE.match(current):
+        mine = [t for t in tags if t != current
+                and (n := RELEASE_TAG_RE.match(t)) and n[1] == m[1]]
+        return mine[0] if mine else None
     return tags[1] if len(tags) > 1 else None  # [0] is the release just shipped
 
 
-def do_deploy(profile, env, tag, dry):
+def do_deploy(profile, env, tag, dry, digest=""):
     target = profile["target"]
     tmpl = RECIPES.get(target, {}).get("deploy")
     if not tmpl:
         sys.exit(f"ERROR: target '{target}' has no deploy recipe. Set a concrete "
                  f"target in {PROFILE} or add .specdev/deploy/deploy.sh (target 'script').")
-    run(tmpl.format(**ctx(profile, env, tag)), dry)
-    print(f"Deployed {tag or '(current)'} to {env}.")
+    if digest:
+        if "{image_ref}" not in tmpl:
+            sys.exit(f"ERROR: target '{target}' cannot deploy by digest; "
+                     "refusing to fall back to a movable tag.")
+        if not DIGEST_RE.fullmatch(digest):
+            sys.exit("ERROR: --digest must look like sha256:<64 hex characters>")
+    run(tmpl.format(**ctx(profile, env, tag, digest)), dry)
+    print(f"Deployed {digest or tag or '(current)'} to {env}.")
 
 
-def do_rollback(profile, env, dry):
+def do_rollback(profile, env, dry, current=""):
     target = profile["target"]
     mode = profile.get("rollback", "manual")
 
@@ -192,7 +219,7 @@ def do_rollback(profile, env, dry):
             return
 
     if mode in ("native", "redeploy-previous-tag"):
-        prev = previous_tag()
+        prev = previous_tag(current)
         if not prev:
             sys.exit(f"ERROR: no previous release tag to roll {env} back to — "
                      f"manual intervention required (incident left open).")
@@ -213,6 +240,7 @@ PROBES = {
     "fly": "flyctl status --app {app}",
     "kubernetes": "kubectl -n {namespace} get deployment {app}",
     "helm": "helm status {release} --namespace {namespace}",
+    "containerapps": "az containerapp show --name {app} --resource-group {resource_group}",
     "vercel": "vercel projects ls",
     "netlify": "netlify status",
 }
@@ -244,8 +272,11 @@ def do_preflight(profile, env, probe, dry) -> int:
 
     if target == "manual":
         problems.append("target is 'manual' — set a concrete target or add .specdev/deploy/deploy.sh")
+    # What a deploy would actually use, per-environment overrides included.
+    params = {**profile.get("params", {}),
+              **profile.get("environments", {}).get(env, {}).get("params", {})}
     for p in REQUIRED.get(target, []):
-        v = profile.get("params", {}).get(p, "")
+        v = params.get(p, "")
         if is_placeholder(v):
             problems.append(f"params.{p} is unresolved ({v or 'missing'})")
     url = profile.get("environments", {}).get(env, {}).get("url", "")
@@ -277,12 +308,14 @@ def do_preflight(profile, env, probe, dry) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("deploy", "rollback", "health", "url", "preflight", "target"):
+    for name in ("deploy", "rollback", "health", "url", "preflight", "target", "image"):
         p = sub.add_parser(name)
         p.add_argument("--root", default=".",
                        help="governed unit root (default: repo root)")
         p.add_argument("--env")
         p.add_argument("--tag", default="")
+        p.add_argument("--digest", default="",
+                       help="deploy: the exact image digest to ship")
         p.add_argument("--url", default="")
         p.add_argument("--probe", action="store_true",
                        help="preflight: also attempt a live platform probe")
@@ -299,13 +332,15 @@ def main() -> int:
     profile = load_profile()
 
     if args.cmd == "deploy":
-        do_deploy(profile, args.env, args.tag, args.dry_run)
+        do_deploy(profile, args.env, args.tag, args.dry_run, args.digest)
     elif args.cmd == "rollback":
-        do_rollback(profile, args.env, args.dry_run)
+        do_rollback(profile, args.env, args.dry_run, args.tag)
     elif args.cmd == "health":
         do_health(profile, args.url, args.dry_run)
     elif args.cmd == "url":
         print(profile.get("environments", {}).get(args.env, {}).get("url", ""))
+    elif args.cmd == "image":
+        print(profile.get("params", {}).get("image", ""))
     elif args.cmd == "preflight":
         return do_preflight(profile, args.env, args.probe, args.dry_run)
     return 0

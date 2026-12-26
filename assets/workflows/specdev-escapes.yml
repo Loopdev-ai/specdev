@@ -64,7 +64,7 @@ jobs:
             echo "_Measurement only. Compare with \`review_ledger.py stats --phase impl\` for what the loop itself found._"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the counts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: specdev-escapes-pr-${{ github.event.pull_request.number }}
           path: ${{ runner.temp }}/escapes.json

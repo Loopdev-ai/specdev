@@ -1,0 +1,14 @@
+# Installed by /specdev:init as .github/dependabot.yml. The workflows pin every
+# action to a commit, so without this they would never receive a fix. Each
+# update arrives as a pull request for a person to review.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

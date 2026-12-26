@@ -63,7 +63,8 @@ not get to infer it from the branch name or from `org.json` — run the tool.
 | `prod_promotion` | `deploy-poc` only; never staging→prod |
 
 **The floor is not negotiable and is not in the table.** Whatever the profile
-says, these always apply: the unit scope check, the gitleaks secret scan, SAST,
+says, these always apply: the unit scope check, the gitleaks secret scan, SAST, the
+dependency scan,
 `arch_config.py validate`'s `secret_ref` rule, org ADRs that target `poc`, at
 least one passing smoke test, and a filled-in `## Findings` section in
 `BUILD.md` before a poc build is finished. Credential protection and

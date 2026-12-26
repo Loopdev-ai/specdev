@@ -93,10 +93,10 @@ jobs:
       runner: ${{ steps.cfg.outputs.runner }}
       timeout: ${{ steps.cfg.outputs.timeout }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
       - id: unit
@@ -152,10 +152,10 @@ jobs:
     if: needs.setup.outputs.run == 'true' && needs.setup.outputs.unit != '.'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
       # This pre-build check covers the INPUT branch. It cannot cover what the
@@ -255,10 +255,10 @@ jobs:
       # does not span two roots.
       - name: Choose where the circuit breaker keeps its state
         run: echo "BREAKER_STATE=${RUNNER_TEMP}/specdev-breaker-state.json" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
       # Fail fast and legibly: without the key claude-code-action fails deep in
@@ -471,7 +471,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - id: agent1
         name: Run the SpecDev build (headless Claude Code)
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -639,7 +639,7 @@ jobs:
       - id: agent2
         name: Continue the SpecDev build (attempt 2)
         if: always() && steps.gate1.outputs.go == 'true'
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -677,7 +677,7 @@ jobs:
       - id: agent3
         name: Continue the SpecDev build (attempt 3)
         if: always() && steps.gate2.outputs.go == 'true'
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -769,7 +769,7 @@ jobs:
         name: Budget assessor (read-only; recommends, never resumes)
         if: always() && steps.assess_facts.outputs.assess == 'true' && env.HAS_ANTHROPIC_KEY == 'yes'
         continue-on-error: true
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -941,7 +941,7 @@ jobs:
             --append-build-md
       - name: Upload the build outcome
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: specdev-build-outcome-${{ needs.setup.outputs.feat }}
           path: |
@@ -968,14 +968,11 @@ jobs:
   # in prod mode: the whole run ends as `startup_failure`, zero jobs, no logs,
   # in EVERY mode.
   #
-  # `id-token: write` is granted here because deploy-poc.yml carries a
-  # "TODO: install/auth your platform CLI here" and OIDC login is the way most
-  # adopters fill it — the first adopter to do so would otherwise break the
-  # build workflow entirely, with a failure that names neither file. Granting
-  # it up front costs nothing (the callee still bounds what it uses) and
-  # removes the trap. It belongs on this job rather than at workflow level:
-  # hoisting it would also hand an OIDC identity to the agentic build job,
-  # which has no use for one.
+  # `id-token: write` is keyless cloud sign-in and `packages: write` pushes the
+  # container image; the callee still bounds which job uses each.
+  # They belong on this job rather than at workflow level: hoisting them would
+  # also hand an OIDC identity to the agentic build job, which has no use for
+  # one.
   #
   # tests/test_installed_layout.py checks every caller/callee pair for this;
   # if you add a permission to any job in deploy-poc.yml, it fails here until
@@ -984,8 +981,9 @@ jobs:
     needs: [setup, build]
     if: needs.setup.outputs.mode == 'poc' && needs.build.outputs.terminal_ok == 'true'
     permissions:
-      contents: write
+      contents: read
       id-token: write
+      packages: write
     uses: ./.github/workflows/deploy-poc.yml
     with:
       environment: poc

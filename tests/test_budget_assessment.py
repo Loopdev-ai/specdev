@@ -34,7 +34,7 @@ ab = load_mod(TOOLS / "assess_budget.py", "assess_budget_t")
 
 def git(root, *args):
     return subprocess.run(["git", *args], cwd=str(root), check=True,
-                          capture_output=True, text=True).stdout.strip()
+                          capture_output=True, encoding="utf-8").stdout.strip()
 
 
 SPEC = """# Product Spec - Albums
@@ -81,15 +81,15 @@ def build(tmp_path):
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "user.email", "t@example.com")
     git(root, "config", "user.name", "t")
-    (root / ".specdev" / "spec.md").write_text(SPEC)
-    (root / "README").write_text("x")
+    (root / ".specdev" / "spec.md").write_text(SPEC, encoding="utf-8")
+    (root / "README").write_text("x", encoding="utf-8")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "seed")
     git(root, "checkout", "-q", "-b", "feat")
     (root / "tests").mkdir()
     (root / "tests" / "test_group.py").write_text(
         "def test_req_001_groups_by_day():  # REQ-001\n    assert True\n")
-    (root / ".specdev" / "BUILD.md").write_text("# Build\n\nwave 1 green\n")
+    (root / ".specdev" / "BUILD.md").write_text("# Build\n\nwave 1 green\n", encoding="utf-8")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "wave 1")
     return root
@@ -223,12 +223,12 @@ def test_extract_reads_every_execution_file_shape(tmp_path, shape):
         {"type": "text", "text": fence(VERDICT)}]}}
     f = tmp_path / "exec.json"
     if shape == "array":
-        f.write_text(json.dumps([{"type": "system"}, asst, result]))
+        f.write_text(json.dumps([{"type": "system"}, asst, result]), encoding="utf-8")
     elif shape == "lines":
         f.write_text("\n".join(json.dumps(m) for m in
                                [{"type": "system"}, result]))
     else:
-        f.write_text(json.dumps([{"type": "system"}, asst]))
+        f.write_text(json.dumps([{"type": "system"}, asst]), encoding="utf-8")
     a, problems = ab.extract(f)
     assert problems == [] and a["recommendation"] == "must-only"
 
@@ -254,12 +254,12 @@ def test_stop_needs_no_budget():
 
 def test_extract_cli_writes_errors_for_render(tmp_path):
     f = tmp_path / "exec.json"
-    f.write_text(json.dumps([{"type": "result", "result": "no json here"}]))
+    f.write_text(json.dumps([{"type": "result", "result": "no json here"}]), encoding="utf-8")
     errs = tmp_path / "errs.txt"
     p = subprocess.run([sys.executable, str(TOOLS / "assess_budget.py"),
                         "extract", "--execution-file", str(f), "--out",
                         str(tmp_path / "a.json"), "--errors-out", str(errs)],
-                       capture_output=True, text=True)
+                       capture_output=True, encoding="utf-8")
     assert p.returncode == 1 and "fenced JSON" in errs.read_text()
 
 
@@ -287,13 +287,13 @@ def test_render_cli_treats_a_missing_assessment_as_none(build, tmp_path):
     ff = tmp_path / "f.json"
     ff.write_text(json.dumps(facts(build)))
     errs = tmp_path / "e.txt"
-    errs.write_text("the assessor did not run\n")
+    errs.write_text("the assessor did not run\n", encoding="utf-8")
     out = tmp_path / "ASSESSMENT.md"
     p = subprocess.run([sys.executable, str(TOOLS / "assess_budget.py"),
                         "--root", str(build), "render", "--facts", str(ff),
                         "--assessment", str(tmp_path / "missing.json"),
                         "--assessment-errors-file", str(errs),
-                        "--out", str(out)], capture_output=True, text=True)
+                        "--out", str(out)], capture_output=True, encoding="utf-8")
     assert p.returncode == 0, p.stderr
     assert "No recommendation" in out.read_text()
 
@@ -332,7 +332,7 @@ def test_gap_check_reports_deferred_reqs_and_still_fails_real_gaps(build):
         return subprocess.run([sys.executable, str(TOOLS /
                                                    "gen_traceability.py"),
                                "--root", str(build), "--check-gaps"],
-                              cwd=str(build), capture_output=True, text=True)
+                              cwd=str(build), capture_output=True, encoding="utf-8")
     ab.defer_unbuilt(build, "approved by alex")
     p = gaps()
     assert p.returncode == 1, "REQ-004 is a must with no test: a real gap"
@@ -358,7 +358,7 @@ def test_verify_requires_deferred_reqs_in_the_pr_body(build):
 
 
 def test_nothing_deferred_needs_no_section(build):
-    (build / ".specdev" / "PR_BODY.md").write_text("# FEAT-002 - Albums\n")
+    (build / ".specdev" / "PR_BODY.md").write_text("# FEAT-002 - Albums\n", encoding="utf-8")
     assert bo.pr_body_problems(str(build)) == []
 
 

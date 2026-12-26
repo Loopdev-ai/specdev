@@ -15,6 +15,7 @@
     ".specdev/tools/**",
     ".specdev/guardrails.json",
     ".specdev/units.json",
+    ".specdev/osv-scanner.toml",
     "**/.specdev/ci.json",
     "**/.specdev/org.json"
   ],

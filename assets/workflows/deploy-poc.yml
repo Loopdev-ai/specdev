@@ -3,7 +3,8 @@ name: deploy-poc
 # Isolated POC delivery. NOT triggered by push — the specdev-build workflow
 # calls this reusable workflow directly (workflow_call) after a poc build's
 # self-merge, which sidesteps the GITHUB_TOKEN recursion rule (no PAT needed).
-# There is no production job, so a poc can never auto-promote to prod.
+# There is no production job, so a poc can never auto-promote to prod. Its
+# releases are throwaway and are not signed.
 on:
   workflow_call:
     inputs:
@@ -27,28 +28,39 @@ on:
         default: '.'
 
 permissions:
-  contents: write   # tag releases
+  contents: read
 
 jobs:
   preflight:
     runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.t.outputs.target }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
       - name: Verify poc deploy facts
-        run: python .specdev/tools/deploy.py preflight --env ${{ inputs.environment }} --root '${{ inputs.unit }}' 
+        run: python .specdev/tools/deploy.py preflight --env ${{ inputs.environment }} --root '${{ inputs.unit }}'
+      - id: t
+        run: echo "target=$(python .specdev/tools/deploy.py target --root '${{ inputs.unit }}')" >> "$GITHUB_OUTPUT"
 
   build:
     needs: preflight
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push the image (containerapps)
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
+      digest: ${{ steps.image.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.x'
       # Namespaced by unit: without a slug, two units' poc builds on the same
       # day at the same commit produce identical tags and the second push fails.
       - id: meta
@@ -61,32 +73,69 @@ jobs:
             echo "tag=poc-$(date +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
       - name: Build artifact
+        if: needs.preflight.outputs.target != 'containerapps'
         working-directory: ${{ inputs.unit }}
         run: 'echo "TODO: build command -> dist/"'          # e.g. npm run build
-      - uses: actions/upload-artifact@v4
+      # Pushes to the registry in the profile's `image`, then records the digest
+      # the registry assigned. Everything after this uses the digest: a tag can
+      # be moved to different contents, a digest cannot.
+      - id: image
+        name: Build and push the container image
+        if: needs.preflight.outputs.target == 'containerapps'
+        env:
+          UNIT: ${{ inputs.unit }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image=$(python .specdev/tools/deploy.py image --root "$UNIT")
+          case "$image" in
+            ghcr.io/*) echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin ;;
+            *) echo "::notice::$image is not on ghcr.io. Add a login step for its registry above this one." ;;
+          esac
+          docker buildx build --push --tag "$image:$TAG" --metadata-file "$RUNNER_TEMP/image.json" "$UNIT"
+          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/image.json")
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: poc-${{ steps.meta.outputs.tag }}
           path: ${{ inputs.unit }}/dist/
           if-no-files-found: ignore
 
   deploy:
-    needs: build
+    needs: [preflight, build]
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write   # keyless cloud sign-in
     outputs:
       url: ${{ steps.deploy.outputs.url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.x'
-      # TODO: install/auth your platform CLI here (flyctl, kubectl, vercel, ...)
+      # Keyless: GitHub vouches for this job's environment and Azure hands back a
+      # short-lived token. These are identifiers, not secrets, set as VARIABLES
+      # on the GitHub Environment. See .specdev/deploy-platforms.md.
+      - name: Sign in to Azure
+        if: needs.preflight.outputs.target == 'containerapps'
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # TODO: for any other target, install/auth your platform CLI here (flyctl, kubectl, vercel, ...)
       - id: deploy
         name: Deploy to the isolated poc environment
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
         run: |
-          python .specdev/tools/deploy.py deploy --env ${{ inputs.environment }} --tag "${{ needs.build.outputs.tag }}" --root '${{ inputs.unit }}'
+          python .specdev/tools/deploy.py deploy --env ${{ inputs.environment }} --tag "${{ needs.build.outputs.tag }}" --digest "$DIGEST" --root '${{ inputs.unit }}'
           echo "url=$(python .specdev/tools/deploy.py url --env ${{ inputs.environment }} --root '${{ inputs.unit }}')" >> "$GITHUB_OUTPUT"
 
   qa:

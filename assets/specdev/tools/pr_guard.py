@@ -65,6 +65,7 @@ DEFAULTS = {
         ".github/**", ".claude/**", "**/CLAUDE.md", "**/AGENTS.md",
         "CODEOWNERS", "docs/CODEOWNERS", ".gitleaks.toml",
         ".specdev/tools/**", POLICY_PATH, ".specdev/units.json",
+        ".specdev/osv-scanner.toml",
         "**/.specdev/ci.json", "**/.specdev/org.json",
     ],
     "max_files": 80,

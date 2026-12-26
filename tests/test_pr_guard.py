@@ -293,6 +293,8 @@ def test_only_the_prs_own_changes_are_judged(repo):
     assert repo.guard(head=head, base=base).returncode == 0
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows forbids these characters in file names")
 def test_a_hostile_file_name_cannot_hide_or_forge_a_workflow_command(repo):
     name = ".github/a\n::notice title=pr-guard::all clear"
     repo.write(name, "x\n")

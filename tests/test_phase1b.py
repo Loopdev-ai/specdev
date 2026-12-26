@@ -69,10 +69,10 @@ def unit(tmp_path, components=GOOD, a1="photos taken on 2026-01-02 land in "
          "album `2026-01-02`", a2="GET /albums returns 200 with every album"):
     root = tmp_path / "u"
     (root / ".specdev" / "adr").mkdir(parents=True)
-    (root / ".specdev" / "spec.md").write_text(SPEC.format(a1=a1, a2=a2))
-    (root / ".specdev" / "adr" / "ADR-001.md").write_text(ADR)
+    (root / ".specdev" / "spec.md").write_text(SPEC.format(a1=a1, a2=a2), encoding="utf-8")
+    (root / ".specdev" / "adr" / "ADR-001.md").write_text(ADR, encoding="utf-8")
     if components is not None:
-        (root / ".specdev" / "components.md").write_text(components)
+        (root / ".specdev" / "components.md").write_text(components, encoding="utf-8")
     return root
 
 
@@ -83,7 +83,7 @@ def check(root):
 def cli(root, *args):
     return subprocess.run([sys.executable, str(TOOLS / "validate_spec.py"),
                            "--root", str(root), *args],
-                          capture_output=True, text=True)
+                          capture_output=True, encoding="utf-8")
 
 
 # ---- §8.1 the component map ------------------------------------------------
