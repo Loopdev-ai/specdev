@@ -549,8 +549,8 @@ def _report_what_was_not_measured(st: dict) -> None:
         print(f"::warning title=Cost ceiling inactive::Mid-run cost was never "
               f"readable from the agent transcript, so the ${ceiling} ceiling "
               f"could not engage at any point in this run. This is NOT $0 "
-              f"spent - see the build job's total_cost_usd output for the "
-              f"actual figure. The wall-clock and tool-call ceilings are the "
+              f"spent - see total_cost_usd in the build job's 'Read what "
+              f"attempt N cost' steps for the actual figure. The wall-clock and tool-call ceilings are the "
               f"bounds that held.")
     for name in st.get("unarmed_limits") or []:
         print(f"::warning title=Bound disabled::{name} was 0/unset for this "
